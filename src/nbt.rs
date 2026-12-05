@@ -4,9 +4,9 @@ use crate::nbt::snbt::de::utils::{
     consume_whitespace, expect_char, impl_FromStr_through_FromVisitor, read_string, FromVisitor,
     StrVisitor,
 };
+use crate::nbt::nbt_trait::PrivateNbtCompatible as _;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use crab_nbt::nbt::compound::NbtCompound;
-use crab_nbt::nbt::tag::NbtTag;
 use crab_nbt::nbt::utils::*;
 use std::fmt::{self, Display, Formatter};
 use std::io::{Cursor, Write};
@@ -15,6 +15,8 @@ use std::ops::Deref;
 pub mod compound;
 pub mod error;
 pub(crate) mod snbt;
+pub mod list;
+pub(crate) mod nbt_trait;
 pub mod tag;
 pub mod utils;
 
@@ -35,7 +37,7 @@ impl Nbt {
     }
 
     pub fn read(bytes: &mut impl Buf) -> Result<Nbt, Error> {
-        let tag_type_id = bytes.get_u8();
+        let tag_type_id = bytes.try_get_u8()?;
 
         if tag_type_id != COMPOUND_ID {
             return Err(Error::NoRootCompound(tag_type_id));
@@ -54,7 +56,7 @@ impl Nbt {
     /// Reads an NBT tag that doesn't contain the name of the root compound.
     /// Used in [Network NBT](https://wiki.vg/NBT#Network_NBT_(Java_Edition)).
     pub fn read_unnamed(bytes: &mut impl Buf) -> Result<Nbt, Error> {
-        let tag_type_id = bytes.get_u8();
+        let tag_type_id = bytes.try_get_u8()?;
 
         if tag_type_id != COMPOUND_ID {
             return Err(Error::NoRootCompound(tag_type_id));
@@ -72,10 +74,14 @@ impl Nbt {
 
     pub fn write(&self) -> Bytes {
         let mut bytes = BytesMut::new();
-        bytes.put_u8(COMPOUND_ID);
-        bytes.put(NbtTag::String(self.name.to_string()).serialize_data());
-        bytes.put(self.root_tag.serialize_content());
+        self.write_into(&mut bytes);
         bytes.freeze()
+    }
+
+    pub fn write_into(&self, bytes: &mut BytesMut) {
+        bytes.put_u8(COMPOUND_ID);
+        serialize_str_into(&self.name, bytes);
+        self.root_tag.serialize_content_into(bytes);
     }
 
     pub fn write_to_writer<W: Write>(&self, mut writer: W) -> Result<(), Error> {
@@ -87,9 +93,13 @@ impl Nbt {
     /// Used in [Network NBT](https://wiki.vg/NBT#Network_NBT_(Java_Edition)).
     pub fn write_unnamed(&self) -> Bytes {
         let mut bytes = BytesMut::new();
-        bytes.put_u8(COMPOUND_ID);
-        bytes.put(self.root_tag.serialize_content());
+        self.write_unnamed_into(&mut bytes);
         bytes.freeze()
+    }
+
+    pub fn write_unnamed_into(&self, bytes: &mut BytesMut) {
+        bytes.put_u8(COMPOUND_ID);
+        self.root_tag.serialize_content_into(bytes);
     }
 
     pub fn write_unnamed_to_writer<W: Write>(&self, mut writer: W) -> Result<(), Error> {

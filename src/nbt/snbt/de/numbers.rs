@@ -9,8 +9,8 @@ use crate::nbt::{
     snbt::de::utils::{
         expect_str_ignore_case, read_slice_while_skipping, ReaderAction, StrVisitor,
     },
-    NbtTag,
 };
+use crate::NbtTag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberType {

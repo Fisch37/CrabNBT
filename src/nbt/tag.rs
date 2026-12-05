@@ -4,8 +4,8 @@ use crab_nbt::nbt::compound::NbtCompound;
 use crab_nbt::nbt::utils::*;
 use derive_more::From;
 use std::fmt::{self, Debug, Display, Formatter};
+use std::cmp::Ordering;
 use std::io::Cursor;
-use std::mem::{discriminant, Discriminant};
 
 use crate::nbt::error::SnbtDeserialisationError;
 use crate::nbt::snbt::de::numbers::{may_start_number, read_number_or_numboid_const, NumberType};
@@ -14,10 +14,36 @@ use crate::nbt::snbt::de::utils::{
     impl_FromStr_through_FromVisitor, read_quoted_string, read_string, FromVisitor, StrVisitor,
 };
 
+use crate::nbt::list::NbtList;
+use crate::nbt::nbt_trait::{NbtCompatible, PrivateNbtCompatible};
+
+macro_rules! call_uniform {
+    (($self:ident$(.$($expression:tt)+)?), $end_case:expr) => {
+        {
+            use self::NbtTag::*;
+            match $self {
+                End => $end_case,
+                Byte(x) => x$(.$($expression)*)?,
+                Short(x) => x$(.$($expression)*)?,
+                Int(x) => x$(.$($expression)*)?,
+                Long(x) => x$(.$($expression)*)?,
+                Float(x) => x$(.$($expression)*)?,
+                Double(x) => x$(.$($expression)*)?,
+                ByteArray(x) => x$(.$($expression)*)?,
+                String(x) => x$(.$($expression)*)?,
+                List(x) => x$(.$($expression)*)?,
+                Compound(x) => x$(.$($expression)*)?,
+                IntArray(x) => x$(.$($expression)*)?,
+                LongArray(x) => x$(.$($expression)*)?,
+            }
+        }
+    };
+}
+
 /// Enum representing the different types of NBT tags.
 /// Each variant corresponds to a different type of data that can be stored in an NBT tag.
 #[repr(u8)]
-#[derive(Clone, Debug, PartialEq, PartialOrd, From)]
+#[derive(Clone, Debug, From)]
 pub enum NbtTag {
     End = END_ID,
     Byte(i8) = BYTE_ID,
@@ -28,10 +54,58 @@ pub enum NbtTag {
     Double(f64) = DOUBLE_ID,
     ByteArray(Bytes) = BYTE_ARRAY_ID,
     String(String) = STRING_ID,
-    List(Vec<NbtTag>) = LIST_ID,
+    List(NbtList) = LIST_ID,
     Compound(NbtCompound) = COMPOUND_ID,
     IntArray(Vec<i32>) = INT_ARRAY_ID,
     LongArray(Vec<i64>) = LONG_ARRAY_ID,
+}
+
+impl PartialEq for NbtTag {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Byte(a), Self::Byte(b)) => a == b,
+            (Self::Short(a), Self::Short(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Long(a), Self::Long(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.total_cmp(b) == Ordering::Equal,
+            (Self::Double(a), Self::Double(b)) => a.total_cmp(b) == Ordering::Equal,
+            (Self::ByteArray(a), Self::ByteArray(b)) => a == b,
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
+            (Self::Compound(a), Self::Compound(b)) => a == b,
+            (Self::IntArray(a), Self::IntArray(b)) => a == b,
+            (Self::LongArray(a), Self::LongArray(b)) => a == b,
+            _ => self.get_type_id() == other.get_type_id(),
+        }
+    }
+}
+
+impl Eq for NbtTag {}
+
+impl PartialOrd for NbtTag {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NbtTag {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Byte(a), Self::Byte(b)) => a.cmp(b),
+            (Self::Short(a), Self::Short(b)) => a.cmp(b),
+            (Self::Int(a), Self::Int(b)) => a.cmp(b),
+            (Self::Long(a), Self::Long(b)) => a.cmp(b),
+            (Self::Float(a), Self::Float(b)) => a.total_cmp(b),
+            (Self::Double(a), Self::Double(b)) => a.total_cmp(b),
+            (Self::ByteArray(a), Self::ByteArray(b)) => a.cmp(b),
+            (Self::String(a), Self::String(b)) => a.cmp(b),
+            (Self::List(a), Self::List(b)) => a.cmp(b),
+            (Self::Compound(a), Self::Compound(b)) => a.cmp(b),
+            (Self::IntArray(a), Self::IntArray(b)) => a.cmp(b),
+            (Self::LongArray(a), Self::LongArray(b)) => a.cmp(b),
+            _ => self.get_type_id().cmp(&other.get_type_id()),
+        }
+    }
 }
 
 impl NbtTag {
@@ -43,58 +117,30 @@ impl NbtTag {
 
     pub fn serialize(&self) -> Bytes {
         let mut bytes = BytesMut::new();
-        bytes.put_u8(self.get_type_id());
-        bytes.put(self.serialize_data());
+        self.serialize_into(&mut bytes);
         bytes.freeze()
+    }
+
+    pub fn serialize_into(&self, bytes: &mut BytesMut) {
+        bytes.put_u8(self.get_type_id());
+        self.serialize_data_into(bytes);
     }
 
     pub fn serialize_data(&self) -> Bytes {
         let mut bytes = BytesMut::new();
-        match self {
-            NbtTag::End => {}
-            NbtTag::Byte(byte) => bytes.put_i8(*byte),
-            NbtTag::Short(short) => bytes.put_i16(*short),
-            NbtTag::Int(int) => bytes.put_i32(*int),
-            NbtTag::Long(long) => bytes.put_i64(*long),
-            NbtTag::Float(float) => bytes.put_f32(*float),
-            NbtTag::Double(double) => bytes.put_f64(*double),
-            NbtTag::ByteArray(byte_array) => {
-                bytes.put_i32(byte_array.len() as i32);
-                bytes.put_slice(byte_array);
-            }
-            NbtTag::String(string) => {
-                let java_string = simd_cesu8::encode(string);
-                bytes.put_u16(java_string.len() as u16);
-                bytes.put_slice(&java_string);
-            }
-            NbtTag::List(list) => {
-                bytes.put_u8(list.first().unwrap_or(&NbtTag::End).get_type_id());
-                bytes.put_i32(list.len() as i32);
-                for nbt_tag in list {
-                    bytes.put(nbt_tag.serialize_data())
-                }
-            }
-            NbtTag::Compound(compound) => {
-                bytes.put(compound.serialize_content());
-            }
-            NbtTag::IntArray(int_array) => {
-                bytes.put_i32(int_array.len() as i32);
-                for int in int_array {
-                    bytes.put_i32(*int)
-                }
-            }
-            NbtTag::LongArray(long_array) => {
-                bytes.put_i32(long_array.len() as i32);
-                for long in long_array {
-                    bytes.put_i64(*long)
-                }
-            }
-        }
+        self.serialize_data_into(&mut bytes);
         bytes.freeze()
     }
 
+    pub fn serialize_data_into(&self, bytes: &mut impl BufMut) {
+        call_uniform!(
+            (self.serialize_content_into(bytes)),
+            () // End has no data, so serialization is noop
+        );
+    }
+
     pub fn deserialize(bytes: &mut impl Buf) -> Result<NbtTag, Error> {
-        let tag_id = bytes.get_u8();
+        let tag_id = bytes.try_get_u8()?;
         Self::deserialize_data(bytes, tag_id)
     }
 
@@ -103,66 +149,48 @@ impl NbtTag {
     }
 
     pub fn deserialize_data(bytes: &mut impl Buf, tag_id: u8) -> Result<NbtTag, Error> {
-        match tag_id {
-            END_ID => Ok(NbtTag::End),
-            BYTE_ID => {
-                let byte = bytes.get_i8();
-                Ok(NbtTag::Byte(byte))
-            }
-            SHORT_ID => {
-                let short = bytes.get_i16();
-                Ok(NbtTag::Short(short))
-            }
-            INT_ID => {
-                let int = bytes.get_i32();
-                Ok(NbtTag::Int(int))
-            }
-            LONG_ID => {
-                let long = bytes.get_i64();
-                Ok(NbtTag::Long(long))
-            }
-            FLOAT_ID => {
-                let float = bytes.get_f32();
-                Ok(NbtTag::Float(float))
-            }
-            DOUBLE_ID => {
-                let double = bytes.get_f64();
-                Ok(NbtTag::Double(double))
-            }
-            BYTE_ARRAY_ID => {
-                let len = bytes.get_i32() as usize;
-                let byte_array = bytes.copy_to_bytes(len);
-                Ok(NbtTag::ByteArray(byte_array))
-            }
-            STRING_ID => Ok(NbtTag::String(get_nbt_string(bytes).unwrap())),
-            LIST_ID => {
-                let tag_type_id = bytes.get_u8();
-                let len = bytes.get_i32();
-                let mut list = Vec::with_capacity(len as usize);
-                for _ in 0..len {
-                    let tag = NbtTag::deserialize_data(bytes, tag_type_id)?;
-                    assert_eq!(tag.get_type_id(), tag_type_id);
-                    list.push(tag);
+        macro_rules! gen_match {
+            (
+                {
+                    target = $target:expr,
+                    bytes = $bytes:expr,
+                    end = $end:expr,
+                    else = $else:expr
+                },
+                $($tag_id:ident => $converter:expr),*
+            ) => {
+                {
+                    fn deser_helper<T: PrivateNbtCompatible>(bytes: &mut impl Buf) -> Result<T, Error> {
+                        T::deserialize_data(bytes)
+                    }
+                    match $target {
+                        END_ID => $end,
+                        $($tag_id => deser_helper($bytes).map($converter)),*,
+                        _ => $else
+                    }
                 }
-                Ok(NbtTag::List(list))
-            }
-            COMPOUND_ID => Ok(NbtTag::Compound(NbtCompound::deserialize_content(bytes)?)),
-            INT_ARRAY_ID => {
-                const BYTES: usize = size_of::<i32>();
-
-                let len = bytes.get_i32() as usize;
-                let numbers = read_array::<i32, BYTES, _>(bytes, len, i32::from_be_bytes);
-                Ok(NbtTag::IntArray(numbers))
-            }
-            LONG_ARRAY_ID => {
-                const BYTES: usize = size_of::<i64>();
-
-                let len = bytes.get_i32() as usize;
-                let numbers = read_array::<i64, BYTES, _>(bytes, len, i64::from_be_bytes);
-                Ok(NbtTag::LongArray(numbers))
-            }
-            _ => Err(Error::UnknownTagId(tag_id)),
+            };
         }
+        gen_match!(
+            {
+                target = tag_id,
+                bytes = bytes,
+                end = Ok(NbtTag::End),
+                else = Err(Error::UnknownTagId(tag_id))
+            },
+            BYTE_ID => NbtTag::Byte,
+            SHORT_ID => NbtTag::Short,
+            INT_ID => NbtTag::Int,
+            LONG_ID => NbtTag::Long,
+            FLOAT_ID => NbtTag::Float,
+            DOUBLE_ID => NbtTag::Double,
+            BYTE_ARRAY_ID => NbtTag::ByteArray,
+            STRING_ID => NbtTag::String,
+            LIST_ID => NbtTag::List,
+            COMPOUND_ID => NbtTag::Compound,
+            INT_ARRAY_ID => NbtTag::IntArray,
+            LONG_ARRAY_ID => NbtTag::LongArray
+        )
     }
 
     pub fn deserialize_data_from_cursor(
@@ -236,7 +264,7 @@ impl NbtTag {
         }
     }
 
-    pub fn extract_list(&self) -> Option<&Vec<NbtTag>> {
+    pub fn extract_list(&self) -> Option<&NbtList> {
         match self {
             NbtTag::List(list) => Some(list),
             _ => None,
@@ -282,6 +310,26 @@ impl NbtTag {
             Compound(x) => !x.child_tags.is_empty(),
         }
     }
+
+    /// Returns a [Some] with a reference to a dyn [NbtCompatible],
+    /// if this tag is not [NbtTag::End], else [None].
+    ///
+    /// See also: [NbtTag::as_nbt_compatible_mut]
+    pub fn as_nbt_compatible(&self) -> Option<&dyn NbtCompatible> {
+        Some(call_uniform!((self), return None))
+    }
+
+    /// Returns a [Some] with a mutable reference to a dyn [NbtCompatible],
+    /// if this tag is not [NbtTag::End], else [None].
+    ///
+    /// See also: [NbtTag::as_nbt_compatible]
+    pub fn as_nbt_compatible_mut(&mut self) -> Option<&mut dyn NbtCompatible> {
+        Some(call_uniform!((self), return None))
+    }
+
+    pub(crate) fn wrap(self) -> NbtCompound {
+        NbtCompound { child_tags: vec![(String::new(), self)] }
+    }
 }
 
 impl From<&str> for NbtTag {
@@ -304,22 +352,7 @@ impl From<bool> for NbtTag {
 
 impl Display for NbtTag {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::End => Ok(()),
-            Self::Byte(x) => write!(f, "{x}b"),
-            Self::Short(x) => write!(f, "{x}s"),
-            Self::Int(x) => write!(f, "{x}"),
-            Self::Long(x) => write!(f, "{x}L"),
-            // using debug here matches Minecraft on whole numbers (3.0 instead of 3)
-            Self::Float(x) => write!(f, "{x:?}f"),
-            Self::Double(x) => write!(f, "{x:?}d"),
-            Self::ByteArray(arr) => write_listlike(f, "B; ", "B", arr.iter().map(|b| *b as i8)),
-            Self::String(s) => write!(f, "{}", escape_string_value(s)),
-            Self::List(list) => write_listlike(f, "", "", list),
-            Self::Compound(compound) => write!(f, "{compound}"),
-            Self::IntArray(arr) => write_listlike(f, "I; ", "", arr),
-            Self::LongArray(arr) => write_listlike(f, "L; ", "L", arr),
-        }
+        call_uniform!((self.write_snbt(f)), Ok(()))
     }
 }
 
@@ -339,7 +372,7 @@ impl FromVisitor for NbtTag {
                 _ = visitor.next();
                 consume_whitespace(visitor);
                 if visitor.next_if(|c| c == ']').is_some() {
-                    Ok(NbtTag::List(vec![]))
+                    Ok(NbtTag::List(NbtList::default()))
                 } else if visitor.peek_nth(1).filter(|c| *c == ';').is_some() {
                     // we know visitor.nth(1) will be Some and StrVisitor is fused
                     // => visitor.next must be Some
@@ -463,17 +496,25 @@ fn uuid_from_str(name: &str) -> Result<[i32; 4], SnbtDeserialisationError> {
 const LIST_SEPARATOR_MSG: &str = ", or ]";
 /// Reads an SNBT List with correction for heterogeneous lists.
 /// Assumes the opening `[` character has already been consumed.
-fn read_list(visitor: &mut StrVisitor) -> Result<Vec<NbtTag>, SnbtDeserialisationError> {
-    let mut content = vec![];
-    let mut homogeneous_content_type: Option<Option<Discriminant<NbtTag>>> = None;
+fn read_list(visitor: &mut StrVisitor) -> Result<NbtList, SnbtDeserialisationError> {
+    let mut content = NbtList::default();
+    // TODO: This should be improved to remove the unreachable and ideally this variable.
+    let mut content_is_wrapped = false;
     loop {
         consume_whitespace(visitor);
         let tag = NbtTag::from_visitor(visitor)?;
-        homogeneous_content_type = homogeneous_content_type
-            .map_or(Some(Some(discriminant(&tag))), |list_content| {
-                Some(list_content.filter(|d| *d == discriminant(&tag)))
-            });
-        content.push(tag);
+        
+        if !content_is_wrapped {
+            if let Err(tag) = content.try_push(tag) {
+                content_is_wrapped = true;
+                content.ensure_wrapped().push(tag.wrap());
+            }
+        } else {
+            match &mut content {
+                NbtList::Compound(arr) => arr.push(tag.wrap()),
+                _ => unreachable!()
+            }
+        }
 
         consume_whitespace(visitor);
 
@@ -491,29 +532,7 @@ fn read_list(visitor: &mut StrVisitor) -> Result<Vec<NbtTag>, SnbtDeserialisatio
             _ => (),
         }
     }
-    if homogeneous_content_type
-        .unwrap_or(Some(discriminant(&NbtTag::End)))
-        .is_none()
-    {
-        // Heterogeneous List correction
-        // Nbt does not allow hetereogeneous lists
-        // (lists where each element may have a different type),
-        // but SNBT does (since https://www.minecraft.net/en-us/article/minecraft-snapshot-25w09a).
-        //
-        // Heterogenous lists must be deserialised into lists of type NbtCompound,
-        // with each element contained in a compound like so {"": element}
-        content = content
-            .into_iter()
-            .map(|elem| {
-                [(String::new(), elem)]
-                    .into_iter()
-                    .collect::<NbtCompound>()
-                    .into()
-            })
-            .collect();
-    } else {
-        content.shrink_to_fit();
-    }
+    content.shrink_to_fit();
     Ok(content)
 }
 

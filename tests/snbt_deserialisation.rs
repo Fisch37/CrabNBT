@@ -1,7 +1,7 @@
 use std::assert_matches;
 use std::str::FromStr as _;
 
-use crab_nbt::{nbt, NbtCompound, NbtTag};
+use crab_nbt::{NbtCompound, NbtList, NbtTag, nbt};
 
 macro_rules! assert_parse {
     ($input:expr, $expected:expr) => {
@@ -13,11 +13,10 @@ fn tag_helper(s: &str) -> NbtTag {
     NbtTag::from_str(s).unwrap()
 }
 
-fn wrap(tag: NbtTag) -> NbtTag {
+fn wrap(tag: NbtTag) -> NbtCompound {
     NbtCompound {
         child_tags: vec![(String::new(), tag)],
     }
-    .into()
 }
 
 #[test]
@@ -29,35 +28,34 @@ fn nbt_tag() {
 
 #[test]
 fn nbt_list() {
-    assert_eq!(tag_helper("[]"), NbtTag::List(vec![]));
+    assert_eq!(tag_helper("[]"), NbtTag::List(NbtList::End));
     assert!("[,]".parse::<NbtTag>().is_err());
     assert_eq!(
         tag_helper("[A,B,C ,D,      E,    F    ,   G   , ]"),
-        NbtTag::List(
+        NbtTag::List(NbtList::String(
             "ABCDEFG"
                 .chars()
-                .map(|c| NbtTag::String(c.to_string()))
+                .map(|c| c.to_string())
                 .collect()
-        )
+        ))
     );
     assert_eq!(
         tag_helper("[A,[],B,{},]"),
-        NbtTag::List(vec![
+        NbtTag::List(NbtList::Compound(vec![
             wrap(NbtTag::String("A".to_string())),
-            wrap(NbtTag::List(vec![])),
+            wrap(NbtTag::List(NbtList::End)),
             wrap(NbtTag::String("B".to_string())),
             wrap(NbtTag::Compound(NbtCompound::new()))
-        ])
+        ]))
     );
     assert_eq!(
         tag_helper("[\"A\", \"B\", C, \"D\", E]"),
-        NbtTag::List(
+        NbtTag::List(NbtList::String(
             "ABCDE"
                 .chars()
                 .map(|c| c.to_string())
-                .map(NbtTag::String)
                 .collect()
-        )
+        ))
     );
 }
 

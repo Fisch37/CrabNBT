@@ -3,17 +3,19 @@ use crate::nbt::snbt::de::utils::{
     consume_whitespace, expect_char, impl_FromStr_through_FromVisitor, read_string, FromVisitor,
     StrVisitor,
 };
-use crate::nbt::utils::{escape_name, join_formatted};
+use crate::nbt::list::NbtList;
+use crate::nbt::nbt_trait::PrivateNbtCompatible;
+use crate::nbt::utils::{escape_name, ids, join_formatted, serialize_str_into};
 use crate::{error::Error, Nbt};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use crab_nbt::nbt::tag::NbtTag;
 use crab_nbt::nbt::utils::{get_nbt_string, END_ID};
 use derive_more::Into;
-use std::fmt::{self, Debug, Display, Formatter};
+use std::fmt::{self, Debug, Display, Formatter, Result as FmtResult};
 use std::io::{Cursor, Write};
 use std::vec::IntoIter;
 
-#[derive(Clone, Debug, Default, PartialEq, PartialOrd, Into)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Into)]
 pub struct NbtCompound {
     pub child_tags: Vec<(String, NbtTag)>,
 }
@@ -29,7 +31,7 @@ impl NbtCompound {
         let mut compound = NbtCompound::new();
 
         while bytes.has_remaining() {
-            let tag_id = bytes.get_u8();
+            let tag_id = bytes.try_get_u8()?;
             if tag_id == END_ID {
                 break;
             }
@@ -54,12 +56,7 @@ impl NbtCompound {
 
     pub fn serialize_content(&self) -> Bytes {
         let mut bytes = BytesMut::new();
-        for (name, tag) in &self.child_tags {
-            bytes.put_u8(tag.get_type_id());
-            bytes.put(NbtTag::String(name.clone()).serialize_data());
-            bytes.put(tag.serialize_data());
-        }
-        bytes.put_u8(END_ID);
+        self.serialize_content_into(&mut bytes);
         bytes.freeze()
     }
 
@@ -116,7 +113,7 @@ impl NbtCompound {
         self.get(name).and_then(|tag| tag.extract_string())
     }
 
-    pub fn get_list(&self, name: &str) -> Option<&Vec<NbtTag>> {
+    pub fn get_list(&self, name: &str) -> Option<&NbtList> {
         self.get(name).and_then(|tag| tag.extract_list())
     }
 
@@ -222,3 +219,34 @@ impl FromVisitor for NbtCompound {
     }
 }
 impl_FromStr_through_FromVisitor!(NbtCompound);
+impl PrivateNbtCompatible for NbtCompound {
+    fn write_snbt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        write!(f, "{self}")
+    }
+
+    fn deserialize_data(bytes: &mut impl Buf) -> Result<Self, Error>
+    where
+        Self: Sized,
+    {
+        NbtCompound::deserialize_content(bytes)
+    }
+
+    fn serialize_content_into(&self, bytes: &mut impl BufMut)
+    where
+        Self: Sized,
+    {
+        for (name, tag) in &self.child_tags {
+            bytes.put_u8(tag.get_type_id());
+            serialize_str_into(name, bytes);
+            tag.serialize_data_into(bytes);
+        }
+        bytes.put_u8(END_ID);
+    }
+
+    fn get_id() -> u8
+    where
+        Self: Sized,
+    {
+        ids::COMPOUND_ID
+    }
+}
